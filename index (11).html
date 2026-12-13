@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nova AI — Free Chat, Voice, Vision &amp; Image Studio</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">✦</div>
+          <span class="brand-name">Nova AI</span>
+          <span id="planBadge" class="plan-badge free">FREE</span>
+        </div>
+        <button id="newChatBtn" class="btn-new-chat" title="Start a new chat">
+          <span>+</span> New Chat
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">Recent Chats</div>
+      <nav id="chatHistoryList" class="chat-history-list" aria-label="Chat history"></nav>
+
+      <div class="sidebar-footer">
+        <div class="quota-card" id="quotaCard">
+          <div class="quota-row">
+            <span>Image Credits</span>
+            <strong id="imageQuotaText">5 / 5 left</strong>
+          </div>
+          <div class="quota-bar"><div id="imageQuotaFill" class="quota-fill" style="width: 100%"></div></div>
+        </div>
+
+        <button id="openProModalBtn" class="btn-upgrade">
+          <span class="sparkle">⚡</span>
+          <span id="upgradeBtnLabel">Upgrade to Pro</span>
+        </button>
+
+        <div class="theme-controls">
+          <button id="themeToggleBtn" class="btn-theme" title="Toggle Dark / Light theme">
+            <span id="themeIcon">☀️</span>
+            <span id="themeLabel">Light Mode</span>
+          </button>
+          <button id="auroraThemeBtn" class="btn-theme pro-only-btn" title="Exclusive Pro Theme">
+            <span>🌌</span>
+            <span>Aurora</span>
+            <span class="lock-tag" id="auroraLockTag">PRO</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menuToggleBtn" class="icon-btn mobile-only" aria-label="Open menu">☰</button>
+        <div class="topbar-title">
+          <h1 id="currentChatTitle">New Conversation</h1>
+          <span class="model-pill" id="modelPill">Nova AI · No API Key</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="topbarProBtn" class="pill-pro-btn">⚡ Go Pro</button>
+        </div>
+      </header>
+
+      <section id="chatMessages" class="chat-messages" aria-live="polite">
+        <div class="welcome-screen" id="welcomeScreen">
+          <div class="welcome-icon">✦</div>
+          <h2>What can I help you with today?</h2>
+          <p>Chat by text or voice, upload any image to analyze it, or switch to Image Mode to generate artwork—no API keys needed.</p>
+          <div class="quick-prompts">
+            <button class="quick-chip" data-mode="chat" data-prompt="Explain quantum computing in simple terms with an everyday analogy.">
+              💡 Explain quantum computing simply
+            </button>
+            <button class="quick-chip" data-mode="chat" data-prompt="Write a clean Python function to validate email addresses using regex.">
+              💻 Write a Python email validator
+            </button>
+            <button class="quick-chip" data-mode="image" data-prompt="A cozy futuristic cyberpunk cafe in the rain, neon reflections, cinematic lighting">
+              🎨 Generate a cyberpunk cafe image
+            </button>
+            <button class="quick-chip" data-mode="image" data-prompt="Minimalist isometric 3D illustration of a floating island with waterfalls">
+              🏝️ Generate a 3D floating island
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Composer -->
+      <footer class="composer-wrapper">
+        <!-- Attachment Preview -->
+        <div id="attachmentPreview" class="attachment-preview hidden">
+          <img id="attachmentThumb" src="" alt="Uploaded preview" />
+          <div class="attachment-meta">
+            <span id="attachmentName">image.png</span>
+            <small>Ready to analyze</small>
+          </div>
+          <button id="removeAttachmentBtn" class="remove-attachment" title="Remove image">✕</button>
+        </div>
+
+        <!-- Mode & Aspect Bar -->
+        <div class="composer-toolbar">
+          <button id="imageModeToggle" class="mode-toggle" type="button" aria-pressed="false">
+            <span>🎨</span>
+            <span>Generate Image</span>
+          </button>
+
+          <button id="voiceReplyToggle" class="mode-toggle" type="button" aria-pressed="false" title="Speak AI replies aloud">
+            <span>🔊</span>
+            <span>Voice Reply</span>
+          </button>
+
+          <div id="aspectSelector" class="aspect-selector hidden">
+            <button class="aspect-btn active" data-aspect="1:1" type="button">1:1</button>
+            <button class="aspect-btn" data-aspect="16:9" type="button">16:9</button>
+            <button class="aspect-btn" data-aspect="9:16" type="button">9:16</button>
+          </div>
+
+          <span id="modeHint" class="mode-hint">Text &amp; Vision Chat</span>
+        </div>
+
+        <form id="chatForm" class="composer-box">
+          <input type="file" id="imageFileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+          <button id="attachBtn" class="icon-btn" type="button" title="Upload an image to ask questions about it">
+            📎
+          </button>
+
+          <button id="micBtn" class="icon-btn mic-btn" type="button" title="Voice input (Speech-to-Text)">
+            🎤
+          </button>
+
+          <textarea
+            id="messageInput"
+            rows="1"
+            placeholder="Message Nova AI or tap 🎤 to speak..."
+            autocomplete="off"
+          ></textarea>
+
+          <button id="sendBtn" class="send-btn" type="submit" title="Send">
+            ➤
+          </button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Premium / Pro Upgrade Modal -->
+  <div id="proModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="proModalTitle">
+    <div class="modal-card">
+      <button id="closeProModalBtn" class="modal-close" aria-label="Close modal">✕</button>
+      <div class="modal-badge">⚡ NOVA PRO</div>
+      <h2 id="proModalTitle">Unlock the Full Creative Studio</h2>
+      <p class="modal-subtitle">Upgrade your experience. This demo simulates unlocking Pro features locally—ready to connect to Stripe or Razorpay in production.</p>
+
+      <div class="pricing-grid">
+        <div class="tier-card">
+          <h3>Free</h3>
+          <div class="price">$0<span>/month</span></div>
+          <ul>
+            <li>✓ Standard AI Text, Voice &amp; Vision Chat</li>
+            <li>✓ 5 Image Generations / session</li>
+            <li>✓ 768×768 Image Resolution</li>
+            <li>✓ Dark &amp; Light Themes</li>
+          </ul>
+        </div>
+
+        <div class="tier-card pro-highlight">
+          <div class="popular-tag">RECOMMENDED</div>
+          <h3>Pro</h3>
+          <div class="price">$12<span>/month</span></div>
+          <ul>
+            <li>✓ Priority Large Model Speed</li>
+            <li>✓ Unlimited Image Generations</li>
+            <li>✓ HD 1024×1024 Image Output</li>
+            <li>✓ Exclusive Midnight Aurora Theme</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="activateProBtn" class="btn-activate-pro">
+          Activate Pro (Mock Demo)
+        </button>
+        <button id="downgradeFreeBtn" class="btn-downgrade hidden">
+          Switch Back to Free
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/script.js"></script>
+</body>
+</html>

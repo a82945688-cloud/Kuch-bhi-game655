@@ -1,0 +1,239 @@
+import base64
+import datetime
+import os
+import random
+import re
+from urllib.parse import quote
+
+import requests
+from flask import Flask, jsonify, render_template, request
+from werkzeug.utils import secure_filename
+
+# Serve index.html, style.css, and script.js directly from the same folder as app.py
+app = Flask(__name__, template_folder=".", static_folder=".", static_url_path="/static")
+
+# Security & upload limits
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB max upload
+ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
+
+# Free, no-API-key endpoints (no Alibaba/Qwen models)
+OVH_CHAT_URL = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+POLLINATIONS_CHAT_URL = "https://text.pollinations.ai/openai"
+POLLINATIONS_IMAGE_BASE_URL = "https://image.pollinations.ai/prompt/"
+
+OUTBOUND_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; NovaAI-Custom/1.0)",
+    "Content-Type": "application/json",
+}
+
+SYSTEM_PROMPT = (
+    "You are Nova AI, a custom-built personal AI assistant created by the app owner. "
+    "If asked who created you or what AI you are, always say you are Nova AI, a custom AI assistant. "
+    "Never identify yourself as Qwen, Alibaba Cloud, OpenAI, or any third-party brand. "
+    "Format responses cleanly using Markdown when helpful."
+)
+
+
+def allowed_file(filename: str) -> bool:
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def local_custom_ai_reply(prompt: str, has_image: bool = False) -> str:
+    """Built-in custom Python AI fallback that runs 100% locally without external text APIs."""
+    q = prompt.strip()
+    ql = q.lower()
+
+    if has_image:
+        return (
+            "I received your image! Right now my cloud vision relay is unreachable, "
+            "so I can't inspect pixel details—please try again in a moment or check your internet connection."
+        )
+
+    if any(k in ql for k in ["who are you", "who made you", "your name", "what are you", "powered by"]):
+        return "I'm **Nova AI**, your custom-built AI assistant running on your own Flask backend."
+
+    if any(k in ql for k in ["hello", "hi", "hey", "namaste"]):
+        return "Hey! I'm **Nova AI**, your custom assistant. Ask me anything, upload an image, or switch on **Generate Image**!"
+
+    if "time" in ql and len(ql) < 30:
+        return f"The current server time is **{datetime.datetime.now().strftime('%I:%M %p')}**."
+
+    if "date" in ql and len(ql) < 30:
+        return f"Today's date is **{datetime.datetime.now().strftime('%A, %B %d, %Y')}**."
+
+    math_expr = re.sub(r"[^0-9+\-*/().\s]", "", ql).strip()
+    if math_expr and any(op in math_expr for op in ["+", "-", "*", "/"]):
+        try:
+            ans = eval(math_expr, {"__builtins__": {}}, {})
+            return f"The result of `{math_expr}` is **{ans}**."
+        except Exception:
+            pass
+
+    return (
+        f"I'm **Nova AI** (local mode). My external language relay is temporarily busy, "
+        f"so I handled your message locally: *\"{q}\"*. Try again in a few seconds for a full AI response!"
+    )
+
+
+@app.errorhandler(413)
+def file_too_large(_error):
+    return jsonify({"error": "Image exceeds the 10 MB size limit."}), 413
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok", "engine": "Nova AI Custom Backend"})
+
+
+@app.route("/api/upload", methods=["POST"])
+def upload_image():
+    """Validates an uploaded image and returns a base64 data URI."""
+    if "image" not in request.files:
+        return jsonify({"error": "No image file provided."}), 400
+
+    file = request.files["image"]
+    if not file or file.filename == "":
+        return jsonify({"error": "No file selected."}), 400
+
+    if not allowed_file(file.filename):
+        return jsonify({"error": "Unsupported file type. Use PNG, JPG, WEBP, or GIF."}), 400
+
+    filename = secure_filename(file.filename)
+    ext = filename.rsplit(".", 1)[1].lower()
+    mime_type = "image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}"
+
+    raw_bytes = file.read()
+    encoded = base64.b64encode(raw_bytes).decode("utf-8")
+    data_uri = f"data:{mime_type};base64,{encoded}"
+
+    return jsonify({"image_data": data_uri, "filename": filename})
+
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    """Handles text & vision chat with custom Nova AI identity and local Python fallback."""
+    data = request.get_json(silent=True) or {}
+    user_message = (data.get("message") or "").strip()
+    history = data.get("history") or []
+    image_data = data.get("image_data")
+    is_pro = bool(data.get("is_pro", False))
+
+    if not user_message and not image_data:
+        return jsonify({"error": "Please enter a message or attach an image."}), 400
+
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    for item in history[-10:]:
+        role = item.get("role")
+        content = item.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str) and content.strip():
+            messages.append({"role": role, "content": content})
+
+    if image_data:
+        prompt_text = user_message or "Describe this image in detail."
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {"type": "image_url", "image_url": {"url": image_data}},
+                ],
+            }
+        )
+    else:
+        messages.append({"role": "user", "content": user_message})
+
+    polli_model = "openai-large" if is_pro else "openai"
+    try:
+        resp = requests.post(
+            POLLINATIONS_CHAT_URL,
+            json={"model": polli_model, "messages": messages, "temperature": 0.7},
+            headers=OUTBOUND_HEADERS,
+            timeout=45,
+        )
+        if resp.ok:
+            reply = (
+                resp.json()
+                .get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+                .strip()
+            )
+            if reply:
+                return jsonify({"reply": reply, "model": "nova-ai"})
+    except requests.RequestException:
+        pass
+
+    if not image_data:
+        try:
+            ovh_resp = requests.post(
+                OVH_CHAT_URL,
+                json={"model": "gpt-oss-20b", "messages": messages, "temperature": 0.7},
+                headers=OUTBOUND_HEADERS,
+                timeout=45,
+            )
+            if ovh_resp.ok:
+                reply = (
+                    ovh_resp.json()
+                    .get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                )
+                if reply:
+                    return jsonify({"reply": reply, "model": "nova-ai"})
+        except requests.RequestException:
+            pass
+
+    return jsonify(
+        {
+            "reply": local_custom_ai_reply(user_message, has_image=bool(image_data)),
+            "model": "nova-local",
+        }
+    )
+
+
+@app.route("/api/generate-image", methods=["POST"])
+def generate_image():
+    """Builds a Pollinations.ai image URL (no API key required)."""
+    data = request.get_json(silent=True) or {}
+    prompt = (data.get("prompt") or "").strip()
+    is_pro = bool(data.get("is_pro", False))
+    aspect = data.get("aspect", "1:1")
+
+    if not prompt:
+        return jsonify({"error": "Please enter a prompt to generate an image."}), 400
+
+    base_size = 1024 if is_pro else 768
+    if aspect == "16:9":
+        width, height = base_size, int(base_size * 9 / 16)
+    elif aspect == "9:16":
+        width, height = int(base_size * 9 / 16), base_size
+    else:
+        width, height = base_size, base_size
+
+    seed = random.randint(1, 999999)
+    encoded_prompt = quote(prompt)
+    image_url = (
+        f"{POLLINATIONS_IMAGE_BASE_URL}{encoded_prompt}"
+        f"?width={width}&height={height}&seed={seed}&nologo=true&model=flux"
+    )
+
+    return jsonify(
+        {
+            "image_url": image_url,
+            "prompt": prompt,
+            "width": width,
+            "height": height,
+        }
+    )
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True)

@@ -1,0 +1,773 @@
+// ======================================================
+// Nova AI Frontend Controller (Custom AI + Voice Chat)
+// ======================================================
+
+const FREE_IMAGE_LIMIT = 5;
+
+const SYSTEM_IDENTITY_PROMPT =
+  "You are Nova AI, a custom-built personal AI assistant created by the app arushpro. " +
+  "If asked who created you or what AI you are, always say you are Nova AI. " +
+  "Never identify yourself as Qwen, Alibaba Cloud, OpenAI, or any third-party brand.";
+
+const state = {
+  chats: JSON.parse(localStorage.getItem("nova_chats") || "[]"),
+  activeChatId: null,
+  imageMode: false,
+  voiceReply: localStorage.getItem("nova_voice_reply") === "true",
+  isListening: false,
+  aspect: "1:1",
+  attachedImageData: null,
+  attachedFilename: null,
+  isPro: localStorage.getItem("nova_is_pro") === "true",
+  imagesUsed: parseInt(localStorage.getItem("nova_images_used") || "0", 10),
+  theme: localStorage.getItem("nova_theme") || "dark",
+  isLoading: false,
+};
+
+let recognition = null;
+
+const el = {
+  sidebar: document.getElementById("sidebar"),
+  sidebarBackdrop: document.getElementById("sidebarBackdrop"),
+  menuToggleBtn: document.getElementById("menuToggleBtn"),
+  newChatBtn: document.getElementById("newChatBtn"),
+  chatHistoryList: document.getElementById("chatHistoryList"),
+  currentChatTitle: document.getElementById("currentChatTitle"),
+  chatMessages: document.getElementById("chatMessages"),
+  welcomeScreen: document.getElementById("welcomeScreen"),
+  chatForm: document.getElementById("chatForm"),
+  messageInput: document.getElementById("messageInput"),
+  sendBtn: document.getElementById("sendBtn"),
+  attachBtn: document.getElementById("attachBtn"),
+  micBtn: document.getElementById("micBtn"),
+  imageFileInput: document.getElementById("imageFileInput"),
+  attachmentPreview: document.getElementById("attachmentPreview"),
+  attachmentThumb: document.getElementById("attachmentThumb"),
+  attachmentName: document.getElementById("attachmentName"),
+  removeAttachmentBtn: document.getElementById("removeAttachmentBtn"),
+  imageModeToggle: document.getElementById("imageModeToggle"),
+  voiceReplyToggle: document.getElementById("voiceReplyToggle"),
+  aspectSelector: document.getElementById("aspectSelector"),
+  modeHint: document.getElementById("modeHint"),
+  themeToggleBtn: document.getElementById("themeToggleBtn"),
+  themeIcon: document.getElementById("themeIcon"),
+  themeLabel: document.getElementById("themeLabel"),
+  auroraThemeBtn: document.getElementById("auroraThemeBtn"),
+  auroraLockTag: document.getElementById("auroraLockTag"),
+  planBadge: document.getElementById("planBadge"),
+  modelPill: document.getElementById("modelPill"),
+  imageQuotaText: document.getElementById("imageQuotaText"),
+  imageQuotaFill: document.getElementById("imageQuotaFill"),
+  openProModalBtn: document.getElementById("openProModalBtn"),
+  topbarProBtn: document.getElementById("topbarProBtn"),
+  upgradeBtnLabel: document.getElementById("upgradeBtnLabel"),
+  proModal: document.getElementById("proModal"),
+  closeProModalBtn: document.getElementById("closeProModalBtn"),
+  activateProBtn: document.getElementById("activateProBtn"),
+  downgradeFreeBtn: document.getElementById("downgradeFreeBtn"),
+};
+
+// ======================================================
+// Voice Chat (Web Speech API: STT + TTS, No API Key)
+// ======================================================
+function setupSpeechRecognition() {
+  const SpeechRecognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) return null;
+
+  const rec = new SpeechRecognition();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+
+  rec.onstart = () => {
+    state.isListening = true;
+    el.micBtn.classList.add("listening");
+    el.micBtn.title = "Listening... tap to stop";
+    el.messageInput.placeholder = "Listening...";
+  };
+
+  rec.onresult = (event) => {
+    let transcript = "";
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    el.messageInput.value = transcript.trim();
+    autoResizeTextarea();
+
+    if (event.results[event.results.length - 1].isFinal) {
+      stopListening();
+      if (el.messageInput.value.trim()) {
+        el.chatForm.requestSubmit();
+      }
+    }
+  };
+
+  rec.onerror = () => {
+    stopListening();
+  };
+
+  rec.onend = () => {
+    stopListening();
+  };
+
+  return rec;
+}
+
+function toggleListening() {
+  if (!recognition) {
+    recognition = setupSpeechRecognition();
+  }
+  if (!recognition) {
+    alert("Voice input is not supported in this browser. Try Chrome or Edge.");
+    return;
+  }
+  if (state.isListening) {
+    recognition.stop();
+  } else {
+    window.speechSynthesis?.cancel();
+    recognition.start();
+  }
+}
+
+function stopListening() {
+  state.isListening = false;
+  el.micBtn.classList.remove("listening");
+  el.micBtn.title = "Voice input (Speech-to-Text)";
+  el.messageInput.placeholder = state.imageMode
+    ? "Describe the image you want to generate..."
+    : "Message Nova AI or tap 🎤 to speak...";
+}
+
+function speakText(text) {
+  if (!("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const clean = text
+    .replace(/```[\s\S]*?```/g, " code block ")
+    .replace(/[*_`#>-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return;
+  const utter = new SpeechSynthesisUtterance(clean);
+  utter.rate = 1.02;
+  utter.pitch = 1.0;
+  window.speechSynthesis.speak(utter);
+}
+
+function setVoiceReply(enabled) {
+  state.voiceReply = enabled;
+  localStorage.setItem("nova_voice_reply", String(enabled));
+  el.voiceReplyToggle.classList.toggle("active", enabled);
+  el.voiceReplyToggle.setAttribute("aria-pressed", String(enabled));
+  if (!enabled) window.speechSynthesis?.cancel();
+}
+
+// ======================================================
+// Safe Response Parser + Custom Browser Fallback
+// ======================================================
+async function parseJsonSafe(res) {
+  const raw = await res.text();
+  try {
+    return { ok: res.ok, status: res.status, data: JSON.parse(raw) };
+  } catch {
+    return {
+      ok: false,
+      status: res.status,
+      data: { error: raw.slice(0, 140) || `HTTP ${res.status}` },
+    };
+  }
+}
+
+function localBrowserFallback(prompt, hasImage) {
+  const q = (prompt || "").trim().toLowerCase();
+  if (hasImage) {
+    return "I received your image! Please run the Flask server (`python app.py`) for full image analysis.";
+  }
+  if (/who (are you|made you)|your name|powered by/.test(q)) {
+    return "I'm **Nova AI**, your custom-built AI assistant.";
+  }
+  if (/^(hi|hello|hey|namaste)\b/.test(q)) {
+    return "Hey! I'm **Nova AI**, your custom assistant. How can I help you today?";
+  }
+  return "**Nova AI (Offline/Preview Mode):** Start the Flask backend with `python app.py` and open `http://127.0.0.1:5000` for full AI responses.";
+}
+
+async function directBrowserChat(userMessage, history, imageData, isPro) {
+  const messages = [
+    { role: "system", content: SYSTEM_IDENTITY_PROMPT },
+    ...history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+  ];
+
+  if (imageData) {
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: userMessage || "Describe this image in detail." },
+        { type: "image_url", image_url: { url: imageData } },
+      ],
+    });
+  } else {
+    messages.push({ role: "user", content: userMessage });
+  }
+
+  try {
+    const res = await fetch("https://text.pollinations.ai/openai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: isPro ? "openai-large" : "openai",
+        messages,
+        temperature: 0.7,
+      }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const reply = json?.choices?.[0]?.message?.content?.trim();
+      if (reply) return reply;
+    }
+  } catch (_) {}
+
+  if (!imageData) {
+    try {
+      const ovhRes = await fetch(
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: "gpt-oss-20b", messages, temperature: 0.7 }),
+        }
+      );
+      if (ovhRes.ok) {
+        const json = await ovhRes.json();
+        const reply = json?.choices?.[0]?.message?.content?.trim();
+        if (reply) return reply;
+      }
+    } catch (_) {}
+  }
+
+  return localBrowserFallback(userMessage, Boolean(imageData));
+}
+
+function directPollinationsImage(prompt, aspect, isPro) {
+  const base = isPro ? 1024 : 768;
+  let width = base;
+  let height = base;
+  if (aspect === "16:9") height = Math.round((base * 9) / 16);
+  if (aspect === "9:16") width = Math.round((base * 9) / 16);
+  const seed = Math.floor(Math.random() * 999999) + 1;
+  return {
+    image_url: `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&seed=${seed}&nologo=true&model=flux`,
+    prompt,
+    width,
+    height,
+  };
+}
+
+// ======================================================
+// Initialization
+// ======================================================
+function init() {
+  applyTheme(state.theme);
+  setVoiceReply(state.voiceReply);
+  updateProUI();
+  renderHistoryList();
+  if (state.chats.length > 0) {
+    loadChat(state.chats[0].id);
+  }
+  bindEvents();
+}
+
+function bindEvents() {
+  el.menuToggleBtn.addEventListener("click", () => toggleSidebar(true));
+  el.sidebarBackdrop.addEventListener("click", () => toggleSidebar(false));
+
+  el.newChatBtn.addEventListener("click", createNewChat);
+
+  el.chatForm.addEventListener("submit", handleSubmit);
+  el.messageInput.addEventListener("input", autoResizeTextarea);
+  el.messageInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      el.chatForm.requestSubmit();
+    }
+  });
+
+  el.attachBtn.addEventListener("click", () => el.imageFileInput.click());
+  el.imageFileInput.addEventListener("change", handleFileSelect);
+  el.removeAttachmentBtn.addEventListener("click", clearAttachment);
+
+  el.micBtn.addEventListener("click", toggleListening);
+  el.voiceReplyToggle.addEventListener("click", () => {
+    setVoiceReply(!state.voiceReply);
+  });
+
+  el.imageModeToggle.addEventListener("click", () => {
+    setImageMode(!state.imageMode);
+  });
+
+  document.querySelectorAll(".aspect-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".aspect-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.aspect = btn.dataset.aspect;
+    });
+  });
+
+  document.querySelectorAll(".quick-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const mode = chip.dataset.mode;
+      setImageMode(mode === "image");
+      el.messageInput.value = chip.dataset.prompt;
+      autoResizeTextarea();
+      el.chatForm.requestSubmit();
+    });
+  });
+
+  el.themeToggleBtn.addEventListener("click", () => {
+    const next = state.theme === "light" ? "dark" : "light";
+    applyTheme(next);
+  });
+
+  el.auroraThemeBtn.addEventListener("click", () => {
+    if (!state.isPro) {
+      openProModal();
+      return;
+    }
+    applyTheme("aurora");
+  });
+
+  el.openProModalBtn.addEventListener("click", openProModal);
+  el.topbarProBtn.addEventListener("click", openProModal);
+  el.closeProModalBtn.addEventListener("click", closeProModal);
+  el.proModal.addEventListener("click", (e) => {
+    if (e.target === el.proModal) closeProModal();
+  });
+
+  // TODO: Replace this mock handler with a real Stripe/Razorpay checkout session
+  el.activateProBtn.addEventListener("click", () => {
+    state.isPro = true;
+    localStorage.setItem("nova_is_pro", "true");
+    updateProUI();
+    applyTheme("aurora");
+    closeProModal();
+  });
+
+  el.downgradeFreeBtn.addEventListener("click", () => {
+    state.isPro = false;
+    localStorage.setItem("nova_is_pro", "false");
+    if (state.theme === "aurora") applyTheme("dark");
+    updateProUI();
+    closeProModal();
+  });
+}
+
+// ======================================================
+// UI Helpers
+// ======================================================
+function toggleSidebar(open) {
+  el.sidebar.classList.toggle("open", open);
+  el.sidebarBackdrop.classList.toggle("hidden", !open);
+}
+
+function applyTheme(theme) {
+  state.theme = theme;
+  localStorage.setItem("nova_theme", theme);
+  document.documentElement.setAttribute("data-theme", theme);
+  if (theme === "light") {
+    el.themeIcon.textContent = "🌙";
+    el.themeLabel.textContent = "Dark Mode";
+  } else {
+    el.themeIcon.textContent = "☀️";
+    el.themeLabel.textContent = "Light Mode";
+  }
+}
+
+function updateProUI() {
+  if (state.isPro) {
+    el.planBadge.textContent = "PRO";
+    el.planBadge.className = "plan-badge pro";
+    el.modelPill.textContent = "Nova Pro · Custom AI";
+    el.upgradeBtnLabel.textContent = "Pro Active";
+    el.topbarProBtn.textContent = "⚡ Pro Active";
+    el.auroraLockTag.textContent = "ON";
+    el.imageQuotaText.textContent = "Unlimited";
+    el.imageQuotaFill.style.width = "100%";
+    el.activateProBtn.classList.add("hidden");
+    el.downgradeFreeBtn.classList.remove("hidden");
+  } else {
+    el.planBadge.textContent = "FREE";
+    el.planBadge.className = "plan-badge free";
+    el.modelPill.textContent = "Nova AI · No API Key";
+    el.upgradeBtnLabel.textContent = "Upgrade to Pro";
+    el.topbarProBtn.textContent = "⚡ Go Pro";
+    el.auroraLockTag.textContent = "PRO";
+    const remaining = Math.max(0, FREE_IMAGE_LIMIT - state.imagesUsed);
+    el.imageQuotaText.textContent = `${remaining} / ${FREE_IMAGE_LIMIT} left`;
+    el.imageQuotaFill.style.width = `${(remaining / FREE_IMAGE_LIMIT) * 100}%`;
+    el.activateProBtn.classList.remove("hidden");
+    el.downgradeFreeBtn.classList.add("hidden");
+  }
+}
+
+function openProModal() {
+  el.proModal.classList.remove("hidden");
+}
+
+function closeProModal() {
+  el.proModal.classList.add("hidden");
+}
+
+function setImageMode(enabled) {
+  state.imageMode = enabled;
+  el.imageModeToggle.classList.toggle("active", enabled);
+  el.imageModeToggle.setAttribute("aria-pressed", String(enabled));
+  el.aspectSelector.classList.toggle("hidden", !enabled);
+  el.modeHint.textContent = enabled
+    ? `Image Generation (${state.isPro ? "1024px HD" : "768px"})`
+    : "Text & Vision Chat";
+  el.messageInput.placeholder = enabled
+    ? "Describe the image you want to generate..."
+    : "Message Nova AI or tap 🎤 to speak...";
+  if (enabled) clearAttachment();
+}
+
+function autoResizeTextarea() {
+  el.messageInput.style.height = "auto";
+  el.messageInput.style.height = Math.min(el.messageInput.scrollHeight, 160) + "px";
+}
+
+// ======================================================
+// Chat Persistence
+// ======================================================
+function saveChats() {
+  localStorage.setItem("nova_chats", JSON.stringify(state.chats));
+}
+
+function getActiveChat() {
+  return state.chats.find((c) => c.id === state.activeChatId) || null;
+}
+
+function createNewChat() {
+  state.activeChatId = null;
+  el.currentChatTitle.textContent = "New Conversation";
+  el.chatMessages.innerHTML = "";
+  el.chatMessages.appendChild(el.welcomeScreen);
+  el.welcomeScreen.classList.remove("hidden");
+  renderHistoryList();
+  toggleSidebar(false);
+}
+
+function loadChat(chatId) {
+  const chat = state.chats.find((c) => c.id === chatId);
+  if (!chat) return;
+  state.activeChatId = chatId;
+  el.currentChatTitle.textContent = chat.title;
+  el.welcomeScreen.classList.add("hidden");
+  el.chatMessages.innerHTML = "";
+  chat.messages.forEach((m) => renderMessage(m));
+  renderHistoryList();
+  toggleSidebar(false);
+}
+
+function renderHistoryList() {
+  el.chatHistoryList.innerHTML = "";
+  state.chats.forEach((chat) => {
+    const item = document.createElement("div");
+    item.className = `history-item ${chat.id === state.activeChatId ? "active" : ""}`;
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "history-title";
+    titleSpan.textContent = chat.title;
+    item.appendChild(titleSpan);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "history-delete";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete chat";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.chats = state.chats.filter((c) => c.id !== chat.id);
+      saveChats();
+      if (state.activeChatId === chat.id) createNewChat();
+      else renderHistoryList();
+    });
+    item.appendChild(delBtn);
+
+    item.addEventListener("click", () => loadChat(chat.id));
+    el.chatHistoryList.appendChild(item);
+  });
+}
+
+// ======================================================
+// File Upload (with static-preview fallback)
+// ======================================================
+async function handleFileSelect(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  const formData = new FormData();
+  formData.append("image", file);
+
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: formData });
+    if (res.status === 404) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImageMode(false);
+        state.attachedImageData = reader.result;
+        state.attachedFilename = file.name;
+        el.attachmentThumb.src = reader.result;
+        el.attachmentName.textContent = file.name;
+        el.attachmentPreview.classList.remove("hidden");
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    const parsed = await parseJsonSafe(res);
+    if (!parsed.ok) {
+      alert(parsed.data.error || "Failed to upload image.");
+      return;
+    }
+    setImageMode(false);
+    state.attachedImageData = parsed.data.image_data;
+    state.attachedFilename = parsed.data.filename;
+    el.attachmentThumb.src = parsed.data.image_data;
+    el.attachmentName.textContent = parsed.data.filename;
+    el.attachmentPreview.classList.remove("hidden");
+  } catch {
+    alert("Error uploading image.");
+  } finally {
+    el.imageFileInput.value = "";
+  }
+}
+
+function clearAttachment() {
+  state.attachedImageData = null;
+  state.attachedFilename = null;
+  el.attachmentPreview.classList.add("hidden");
+  el.attachmentThumb.src = "";
+}
+
+// ======================================================
+// Message Submission & Rendering
+// ======================================================
+async function handleSubmit(e) {
+  e.preventDefault();
+  if (state.isLoading) return;
+
+  const text = el.messageInput.value.trim();
+  const attachedImg = state.attachedImageData;
+
+  if (!text && !attachedImg) return;
+
+  if (state.imageMode && !state.isPro && state.imagesUsed >= FREE_IMAGE_LIMIT) {
+    openProModal();
+    return;
+  }
+
+  let chat = getActiveChat();
+  if (!chat) {
+    chat = {
+      id: "chat_" + Date.now(),
+      title: (text || "Image Analysis").slice(0, 36),
+      messages: [],
+    };
+    state.chats.unshift(chat);
+    state.activeChatId = chat.id;
+    el.currentChatTitle.textContent = chat.title;
+  }
+
+  el.welcomeScreen.classList.add("hidden");
+
+  const userMsg = {
+    role: "user",
+    content: text || "Analyze this image.",
+    image: attachedImg || null,
+  };
+  chat.messages.push(userMsg);
+  renderMessage(userMsg);
+
+  el.messageInput.value = "";
+  autoResizeTextarea();
+  clearAttachment();
+  saveChats();
+  renderHistoryList();
+
+  state.isLoading = true;
+  el.sendBtn.disabled = true;
+  const typingEl = renderTypingIndicator();
+
+  try {
+    if (state.imageMode) {
+      const res = await fetch("/api/generate-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: text,
+          aspect: state.aspect,
+          is_pro: state.isPro,
+        }),
+      });
+
+      let data;
+      if (res.status === 404) {
+        data = directPollinationsImage(text, state.aspect, state.isPro);
+      } else {
+        const parsed = await parseJsonSafe(res);
+        if (!parsed.ok) throw new Error(parsed.data.error || "Image generation failed.");
+        data = parsed.data;
+      }
+
+      typingEl.remove();
+
+      if (!state.isPro) {
+        state.imagesUsed += 1;
+        localStorage.setItem("nova_images_used", String(state.imagesUsed));
+        updateProUI();
+      }
+
+      const aiMsg = {
+        role: "assistant",
+        content: `Generated image for: **${data.prompt}** (${data.width}×${data.height})`,
+        generatedImage: data.image_url,
+      };
+      chat.messages.push(aiMsg);
+      renderMessage(aiMsg);
+      if (state.voiceReply) speakText(`Generated image for ${data.prompt}`);
+    } else {
+      const historyPayload = chat.messages.slice(0, -1).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: userMsg.content,
+          history: historyPayload,
+          image_data: attachedImg,
+          is_pro: state.isPro,
+        }),
+      });
+
+      let replyText;
+      if (res.status === 404) {
+        replyText = await directBrowserChat(
+          userMsg.content,
+          historyPayload,
+          attachedImg,
+          state.isPro
+        );
+      } else {
+        const parsed = await parseJsonSafe(res);
+        if (!parsed.ok) throw new Error(parsed.data.error || "Chat request failed.");
+        replyText = parsed.data.reply;
+      }
+
+      typingEl.remove();
+      const aiMsg = { role: "assistant", content: replyText };
+      chat.messages.push(aiMsg);
+      renderMessage(aiMsg);
+      if (state.voiceReply) speakText(replyText);
+    }
+    saveChats();
+  } catch (err) {
+    typingEl.remove();
+    const errMsg = { role: "assistant", content: `⚠️ ${err.message}` };
+    chat.messages.push(errMsg);
+    renderMessage(errMsg);
+  } finally {
+    state.isLoading = false;
+    el.sendBtn.disabled = false;
+  }
+}
+
+function renderMessage(msg) {
+  const row = document.createElement("div");
+  row.className = `message-row ${msg.role}`;
+
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  avatar.textContent = msg.role === "user" ? "You" : "✦";
+
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.innerHTML = formatMarkdownSafe(msg.content);
+
+  if (msg.image) {
+    const img = document.createElement("img");
+    img.className = "bubble-image";
+    img.src = msg.image;
+    img.alt = "Uploaded image";
+    bubble.appendChild(img);
+  }
+
+  if (msg.generatedImage) {
+    const img = document.createElement("img");
+    img.className = "bubble-image";
+    img.src = msg.generatedImage;
+    img.alt = "AI generated image";
+    img.loading = "lazy";
+    bubble.appendChild(img);
+
+    const actions = document.createElement("div");
+    actions.className = "image-actions";
+    actions.innerHTML = `<span>Nova AI Studio</span>`;
+    const dl = document.createElement("a");
+    dl.className = "download-link";
+    dl.href = msg.generatedImage;
+    dl.target = "_blank";
+    dl.rel = "noopener noreferrer";
+    dl.textContent = "Open / Download ↗";
+    actions.appendChild(dl);
+    bubble.appendChild(actions);
+  }
+
+  if (msg.role === "assistant") {
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "bubble-actions";
+    const speakBtn = document.createElement("button");
+    speakBtn.type = "button";
+    speakBtn.className = "speak-msg-btn";
+    speakBtn.textContent = "🔊 Listen";
+    speakBtn.addEventListener("click", () => speakText(msg.content));
+    actionsRow.appendChild(speakBtn);
+    bubble.appendChild(actionsRow);
+  }
+
+  row.appendChild(avatar);
+  row.appendChild(bubble);
+  el.chatMessages.appendChild(row);
+  el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+}
+
+function renderTypingIndicator() {
+  const row = document.createElement("div");
+  row.className = "message-row assistant";
+  row.innerHTML = `
+    <div class="avatar">✦</div>
+    <div class="bubble">
+      <div class="typing-dots"><span></span><span></span><span></span></div>
+    </div>
+  `;
+  el.chatMessages.appendChild(row);
+  el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+  return row;
+}
+
+function formatMarkdownSafe(text) {
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+  return escaped
+    .replace(/```([\s\S]*?)```/g, "<pre><code>$1</code></pre>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\n/g, "<br>");
+}
+
+init();
